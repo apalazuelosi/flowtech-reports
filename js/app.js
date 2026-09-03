@@ -265,7 +265,13 @@ async function init() {
     harvest();
     const btn = $('hydac-btn'); const txt = btn.textContent;
     btn.disabled = true; btn.textContent = 'Generando…';
-    try { await exportHydac(currentState); }
+    try {
+      await exportHydac(currentState); // assigns/reuses each sample's HYDAC number
+      // Persist those numbers so re-exporting later reuses them (→ HYDAC override).
+      if (currentState.savedReportId) {
+        try { await updateSavedReport(currentState.savedReportId, currentState); } catch (e) { console.error(e); }
+      }
+    }
     catch (err) { alert('No se pudo exportar a HYDAC: ' + err.message); }
     finally { btn.disabled = false; btn.textContent = txt; }
   });

@@ -95,15 +95,21 @@ export async function exportHydac(state) {
     const dt = sampleDate(s);
     const ymd = String(dt.getFullYear()).slice(2) + pad2(dt.getMonth() + 1) + pad2(dt.getDate());
 
-    // Sample number MUST be globally unique — HYDAC overrides existing results
-    // that share the same one. The Supabase per-day counter (next_seq) is atomic,
-    // so no two samples ever get the same number. If the counter is unreachable,
-    // fall back to an export-time timestamp (still unique across samples/exports).
-    let seqNum = null;
-    try { seqNum = await nextSeq('sample_' + ymd); } catch { /* counter optional */ }
-    const sampleNo = seqNum != null
-      ? `${ymd}-${seqNum}`
-      : `${ymd}-${Date.now().toString().slice(-7)}${i}`;
+    // Sample number: assigned once, then remembered on the sample so a later
+    // re-export reuses it — HYDAC treats a repeated number as an override, which
+    // is what you want for corrections. A brand-new sample gets a fresh number
+    // from the atomic Supabase per-day counter (guaranteed unique; no two samples
+    // ever collide). If the counter is unreachable, fall back to an export-time
+    // timestamp (still unique).
+    let sampleNo = s._hydacSampleNo;
+    if (!sampleNo) {
+      let seqNum = null;
+      try { seqNum = await nextSeq('sample_' + ymd); } catch { /* counter optional */ }
+      sampleNo = seqNum != null
+        ? `${ymd}-${seqNum}`
+        : `${ymd}-${Date.now().toString().slice(-7)}${i}`;
+      s._hydacSampleNo = sampleNo; // remember it
+    }
 
     const meta = { sampleNo, dateSerial: excelSerial(dt), pkg: 'Basic' };
     const fields = fieldsFor(s, meta);
