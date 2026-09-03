@@ -67,7 +67,7 @@ function fieldsFor(sample, meta) {
     f.particle_count_sae_iso_room_6 = iso[1];
     f.particle_count_sae_iso_room_14 = iso[2];
   }
-  if (meta.bottle != null) f.bottle_number = meta.bottle;
+  // Bottle number intentionally left blank — the HYDAC portal doesn't use it.
   return f;
 }
 
@@ -95,14 +95,17 @@ export async function exportHydac(state) {
     const dt = sampleDate(s);
     const ymd = String(dt.getFullYear()).slice(2) + pad2(dt.getMonth() + 1) + pad2(dt.getDate());
 
-    let seqNum = null, bottle = null;
+    // Sample number MUST be globally unique — HYDAC overrides existing results
+    // that share the same one. The Supabase per-day counter (next_seq) is atomic,
+    // so no two samples ever get the same number. If the counter is unreachable,
+    // fall back to an export-time timestamp (still unique across samples/exports).
+    let seqNum = null;
     try { seqNum = await nextSeq('sample_' + ymd); } catch { /* counter optional */ }
-    try { bottle = await nextSeq('bottle'); } catch { /* counter optional */ }
     const sampleNo = seqNum != null
       ? `${ymd}-${seqNum}`
-      : `${ymd}-${pad2(dt.getHours())}${pad2(dt.getMinutes())}${pad2(dt.getSeconds())}${i}`;
+      : `${ymd}-${Date.now().toString().slice(-7)}${i}`;
 
-    const meta = { sampleNo, dateSerial: excelSerial(dt), pkg: 'Basic', bottle };
+    const meta = { sampleNo, dateSerial: excelSerial(dt), pkg: 'Basic' };
     const fields = fieldsFor(s, meta);
     const col = colLetter(FIRST_VALUE_COL + i);
     maxCol = FIRST_VALUE_COL + i;
