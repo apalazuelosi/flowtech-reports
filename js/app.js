@@ -2,6 +2,7 @@
 // progress UI, edit mode, report history. Domain logic lives in the imports.
 
 import { extractSamples } from './extract.js';
+import { parseIntakeWorkbook } from './importExcel.js';
 import { renderReport, harvestEdits } from './report.js';
 import { loadClients, getClientsCached, getActiveClient, getClient, setActiveClient, isOffline } from './clients.js';
 import { initClientEditor, openClientManager } from './clientEditor.js';
@@ -86,28 +87,48 @@ function applyClientDefaults(client, force) {
 }
 
 // ---------- File processing ----------
+// Shared tail: wrap freshly-produced samples into state, render, save. Used by
+// both the PDF extraction path and the Excel import path.
+function presentSamples(samples) {
+  currentState = {
+    samples,
+    empresa: $('empresa-input').value.trim() || null,
+    generadoPor: $('generado-input').value.trim() || null,
+    profile: getActiveClient(),
+  };
+  renderReport(samples, $('reports-container'), currentState);
+  showScreen('report');
+  afterRenderReport();
+  saveCurrentReport();
+}
+
 async function processFile(file) {
   if (!file.name.endsWith('.pdf') && !file.type.includes('pdf')) {
     return showError('Por favor sube un archivo PDF.');
   }
   showProcessing(true);
   try {
-    const samples = await extractSamples(file, setProgress);
-    currentState = {
-      samples,
-      empresa: $('empresa-input').value.trim() || null,
-      generadoPor: $('generado-input').value.trim() || null,
-      profile: getActiveClient(),
-    };
-    renderReport(samples, $('reports-container'), currentState);
-    showScreen('report');
-    afterRenderReport();
-    saveCurrentReport();
+    presentSamples(await extractSamples(file, setProgress));
   } catch (err) {
     console.error('ERROR:', err.message, err.stack);
     showError('Error al extraer datos: ' + err.message);
   } finally {
     showProcessing(false);
+  }
+}
+
+// Excel/CSV import: a standard FT template filled from any lab's report. Parsed
+// locally (no serverless/AI), then run through the same pipeline as a PDF.
+async function processImportFile(file) {
+  const name = file.name.toLowerCase();
+  if (!/\.(xlsx|xls|csv)$/.test(name)) {
+    return showError('Sube un archivo Excel (.xlsx) o CSV con la plantilla FT.');
+  }
+  try {
+    presentSamples(await parseIntakeWorkbook(file));
+  } catch (err) {
+    console.error('IMPORT ERROR:', err.message, err.stack);
+    showError('Error al importar: ' + err.message);
   }
 }
 
@@ -236,6 +257,13 @@ async function init() {
     const f = e.dataTransfer.files[0]; if (f) processFile(f);
   });
   fileInput.addEventListener('change', e => { if (e.target.files[0]) processFile(e.target.files[0]); });
+
+  const importInput = $('import-input');
+  $('import-xlsx-btn').addEventListener('click', () => importInput.click());
+  importInput.addEventListener('change', e => {
+    if (e.target.files[0]) processImportFile(e.target.files[0]);
+    e.target.value = ''; // allow re-importing the same filename
+  });
 
   $('client-select').addEventListener('change', e => {
     setActiveClient(e.target.value);
