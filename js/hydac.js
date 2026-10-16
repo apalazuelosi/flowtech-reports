@@ -8,11 +8,22 @@
 // Source values are LOAMS particle counts per 1 ml; HYDAC wants per 100 ml → ×100.
 // Differential bins (4-6µm…) are derived from the cumulative counts by
 // subtracting the next channel. ISO 4406 codes come from the report's isoCode.
+//
+// TWO portal constraints handled here:
+//   1. The template ships with ~2,244 FORMULA cells spanning sample columns
+//      E→AK (far more than any real sample count). Left in place, every empty
+//      sample column still "exists" (its formulas resolve to "") and the portal
+//      treats it as a phantom blank sample → upload rejected. So after filling
+//      the real columns we DELETE every unused sample column outright and cap
+//      the sheet range at the last real column.
+//   2. The portal accepts at most 15 samples per upload, so we split into as
+//      many files as needed (≤15 each).
 
 import { nextSeq } from './api.js';
 
 const TEMPLATE_URL = 'templates/hydac-template.xlsx';
-const FIRST_VALUE_COL = 4; // 0-based column index of "E" (sample 1)
+const FIRST_VALUE_COL = 4;        // 0-based column index of "E" (sample 1)
+const MAX_SAMPLES_PER_FILE = 15;  // HYDAC portal limit per upload
 
 const pad2 = n => String(n).padStart(2, '0');
 
@@ -71,50 +82,46 @@ function fieldsFor(sample, meta) {
   return f;
 }
 
-// state = { samples, profile, ... }. Downloads the filled .xlsx.
-export async function exportHydac(state) {
-  if (typeof XLSX === 'undefined') throw new Error('La librería de Excel no se cargó. Recarga la página.');
-  const samples = state.samples || [];
-  if (!samples.length) throw new Error('No hay muestras para exportar.');
+// Assign each sample a HYDAC sample number once, then remember it on the sample
+// so a later re-export reuses it — HYDAC treats a repeated number as an override,
+// which is what you want for corrections. A brand-new sample gets a fresh number
+// from the atomic Supabase per-day counter (guaranteed unique). If the counter is
+// unreachable, fall back to an export-time timestamp (still unique).
+async function assignSampleNumbers(samples) {
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    if (s._hydacSampleNo) continue;
+    const dt = sampleDate(s);
+    const ymd = String(dt.getFullYear()).slice(2) + pad2(dt.getMonth() + 1) + pad2(dt.getDate());
+    let seqNum = null;
+    try { seqNum = await nextSeq('sample_' + ymd); } catch { /* counter optional */ }
+    s._hydacSampleNo = seqNum != null
+      ? `${ymd}-${seqNum}`
+      : `${ymd}-${Date.now().toString().slice(-7)}${i}`;
+  }
+}
 
-  const buf = await (await fetch(TEMPLATE_URL)).arrayBuffer();
+// Fill one template workbook with a chunk of (already-numbered) samples and
+// strip all unused sample columns. Returns the XLSX workbook.
+function buildChunkWorkbook(buf, chunk) {
   const wb = XLSX.read(buf, { type: 'array' });
   const ws = wb.Sheets[wb.SheetNames[0]];
 
-  // Map every field key (column D) → row number.
   const range = XLSX.utils.decode_range(ws['!ref']);
+  const origEndCol = range.e.c;
+
+  // Map every field key (column D) → row number.
   const keyRow = {};
   for (let r = range.s.r; r <= range.e.r; r++) {
     const cell = ws['D' + (r + 1)];
     if (cell && typeof cell.v === 'string') keyRow[cell.v] = r + 1;
   }
 
-  let maxCol = FIRST_VALUE_COL - 1;
-  for (let i = 0; i < samples.length; i++) {
-    const s = samples[i];
-    const dt = sampleDate(s);
-    const ymd = String(dt.getFullYear()).slice(2) + pad2(dt.getMonth() + 1) + pad2(dt.getDate());
-
-    // Sample number: assigned once, then remembered on the sample so a later
-    // re-export reuses it — HYDAC treats a repeated number as an override, which
-    // is what you want for corrections. A brand-new sample gets a fresh number
-    // from the atomic Supabase per-day counter (guaranteed unique; no two samples
-    // ever collide). If the counter is unreachable, fall back to an export-time
-    // timestamp (still unique).
-    let sampleNo = s._hydacSampleNo;
-    if (!sampleNo) {
-      let seqNum = null;
-      try { seqNum = await nextSeq('sample_' + ymd); } catch { /* counter optional */ }
-      sampleNo = seqNum != null
-        ? `${ymd}-${seqNum}`
-        : `${ymd}-${Date.now().toString().slice(-7)}${i}`;
-      s._hydacSampleNo = sampleNo; // remember it
-    }
-
-    const meta = { sampleNo, dateSerial: excelSerial(dt), pkg: 'Basic' };
+  for (let i = 0; i < chunk.length; i++) {
+    const s = chunk[i];
+    const meta = { sampleNo: s._hydacSampleNo, dateSerial: excelSerial(sampleDate(s)), pkg: 'Basic' };
     const fields = fieldsFor(s, meta);
     const col = colLetter(FIRST_VALUE_COL + i);
-    maxCol = FIRST_VALUE_COL + i;
 
     for (const [key, val] of Object.entries(fields)) {
       const row = keyRow[key];
@@ -126,8 +133,56 @@ export async function exportHydac(state) {
     }
   }
 
-  if (maxCol > range.e.c) { range.e.c = maxCol; ws['!ref'] = XLSX.utils.encode_range(range); }
+  // Scrub the sample-column area (E onward; columns A–D keep their labels/keys):
+  //  • unused columns → delete every cell (so the portal sees no phantom samples);
+  //  • filled columns → delete any leftover template FORMULA cell (SAE class, NAS,
+  //    etc. that we don't populate — FULL-package only). The result is pure literal
+  //    values with no formulas for the portal's parser to choke on. HYDAC computes
+  //    the "calculated" fields server-side, so dropping the formulas is safe.
+  const lastFilledCol = FIRST_VALUE_COL + chunk.length - 1;
+  for (let c = FIRST_VALUE_COL; c <= origEndCol; c++) {
+    const unused = c > lastFilledCol;
+    const L = colLetter(c);
+    for (let r = range.s.r; r <= range.e.r; r++) {
+      const addr = L + (r + 1);
+      const cell = ws[addr];
+      if (!cell) continue;
+      if (unused || cell.f) delete ws[addr];
+    }
+  }
+
+  // Cap the declared range at the last real column so readers don't scan the
+  // (now empty) columns we just cleared.
+  range.e.c = Math.max(lastFilledCol, 3); // keep at least through column D
+  ws['!ref'] = XLSX.utils.encode_range(range);
+
+  return wb;
+}
+
+// state = { samples, profile, ... }. Downloads one filled .xlsx per ≤15 samples.
+export async function exportHydac(state) {
+  if (typeof XLSX === 'undefined') throw new Error('La librería de Excel no se cargó. Recarga la página.');
+  const samples = state.samples || [];
+  if (!samples.length) throw new Error('No hay muestras para exportar.');
+
+  const buf = await (await fetch(TEMPLATE_URL)).arrayBuffer();
+  await assignSampleNumbers(samples);
+
+  const chunks = [];
+  for (let i = 0; i < samples.length; i += MAX_SAMPLES_PER_FILE) {
+    chunks.push(samples.slice(i, i + MAX_SAMPLES_PER_FILE));
+  }
 
   const today = new Date().toISOString().slice(0, 10);
-  XLSX.writeFile(wb, `hydac_${today}.xlsx`);
+  for (let ci = 0; ci < chunks.length; ci++) {
+    const wb = buildChunkWorkbook(buf, chunks[ci]);
+    const name = chunks.length > 1
+      ? `hydac_${today}_parte${ci + 1}de${chunks.length}.xlsx`
+      : `hydac_${today}.xlsx`;
+    XLSX.writeFile(wb, name);
+    // Give the browser a beat between downloads so it doesn't throttle/block the batch.
+    if (ci < chunks.length - 1) await new Promise(r => setTimeout(r, 400));
+  }
 }
+
+export const _internal = { buildChunkWorkbook, assignSampleNumbers, fieldsFor, MAX_SAMPLES_PER_FILE };
