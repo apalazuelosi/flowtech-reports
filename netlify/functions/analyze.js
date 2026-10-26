@@ -58,8 +58,17 @@ const RESULT_SCHEMA = {
 };
 
 const PROMPT = `Eres un extractor de datos de reportes de análisis de aceite de Bureau Veritas / LOAMS.
-El PDF puede contener UNA o MÚLTIPLES muestras (típicamente una por página).
-Extrae TODAS las muestras que encuentres y devuélvelas en el campo "samples".
+El PDF puede contener una o varias unidades/componentes (típicamente uno por página).
+Devuelve UNA muestra por cada unidad/componente distinto, en el campo "samples".
+
+IMPORTANTE — SOLO EL RESULTADO MÁS RECIENTE:
+Los reportes LOAMS suelen incluir una tabla de TENDENCIA con varios resultados
+anteriores de la misma unidad (varias columnas o filas con fechas de muestreo previas).
+Para cada unidad/componente extrae ÚNICAMENTE el resultado MÁS RECIENTE —el de la
+fecha de muestreo más nueva, que es el análisis actual— e IGNORA por completo las
+columnas o filas de resultados históricos anteriores. Nunca devuelvas una muestra por
+cada fecha del historial: solo la actual de cada unidad.
+
 Para campos de texto que no encuentres usa cadena vacía "". Para valores numéricos
 (agua, partículas) que no encuentres usa null.
 waterCritical = true si el valor de agua está marcado con * o resaltado como crítico.
