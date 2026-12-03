@@ -3,7 +3,7 @@
 // working. The single `status` column is derived deterministically from the
 // active profile (worst of ISO/water) to match what the report shows.
 
-import { classifyISO, classifyWater, overallStatus, isoLimits, fmtISO } from './classify.js';
+import { classifySampleISO, classifyWater, overallStatus, isoLimits, fmtISO } from './classify.js';
 
 const COLUMNS = [
   'lab_no', 'sampled_date', 'received_date', 'completed_date',
@@ -34,7 +34,7 @@ export function downloadCSV(state) {
   const today = new Date().toISOString().slice(0, 10);
 
   const rows = samples.map(d => {
-    const isoLv = d._isoLevel || classifyISO(d.isoCode, profile);
+    const isoLv = d._isoLevel || classifySampleISO(d, profile);
     const waterLv = d._waterLevel || classifyWater(d.waterKFppm, profile);
     const level = overallStatus(isoLv, waterLv);
 

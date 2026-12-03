@@ -3,7 +3,7 @@
 // used, so it re-renders identically later regardless of profile changes.
 
 import { getReports, getReport, deleteReport, saveReport, updateReport } from './api.js';
-import { classifyISO, classifyWater, overallStatus, LEVELS } from './classify.js';
+import { classifySampleISO, classifyWater, overallStatus, LEVELS } from './classify.js';
 
 const RANK = { normal: 0, warning: 1, critical: 2, error: 3 };
 const esc = s => (s || '').toString().replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -12,7 +12,7 @@ const esc = s => (s || '').toString().replace(/</g, '&lt;').replace(/"/g, '&quot
 function worstStatus(samples, profile) {
   let worst = 'normal';
   for (const d of samples) {
-    const isoLv = d._isoLevel || classifyISO(d.isoCode, profile);
+    const isoLv = d._isoLevel || classifySampleISO(d, profile);
     const waterLv = d._waterLevel || classifyWater(d.waterKFppm, profile);
     const lv = overallStatus(isoLv, waterLv);
     if (RANK[lv] > RANK[worst]) worst = lv;

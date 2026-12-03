@@ -3,7 +3,7 @@
 // active company profile, plus an auto-generated recommendation that stays in
 // sync when the analyst overrides a status in edit mode.
 
-import { LEVELS, classifyISO, classifyWater, parseISO, fmtISO, isoLimits } from './classify.js';
+import { LEVELS, classifySampleISO, classifyWater, parseISO, fmtISO, isoLimits } from './classify.js';
 import { buildRecommendation } from './recommendation.js';
 
 const LEVEL_ORDER = ['normal', 'warning', 'critical', 'error'];
@@ -42,7 +42,7 @@ export function renderReport(samples, container, ctx) {
   samples.forEach((d, idx) => {
     // Respect a previously-set status (manual override or reopened report);
     // otherwise classify against the active profile.
-    const isoLevel = d._isoLevel || classifyISO(d.isoCode, profile);
+    const isoLevel = d._isoLevel || classifySampleISO(d, profile);
     const waterLevel = d._waterLevel || classifyWater(d.waterKFppm, profile);
 
     const particles = [

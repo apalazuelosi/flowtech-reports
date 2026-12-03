@@ -11,13 +11,37 @@ export const LEVELS = {
 };
 
 // Parse a "18/16/13" ISO 4406 code → { p4, p6, p14 } of integers, or null.
+// Tolerates a lab flag/marker on the code (e.g. "21/17/11 *" — LOAMS stamps an
+// asterisk when it flags a result): we parse the leading integer of each part.
+// Without this, a flagged code fails to parse and classifyISO silently returns
+// 'normal' — a false green on a result the lab itself flagged.
 export function parseISO(code) {
   if (!code) return null;
   const parts = code.toString().trim().split('/');
   if (parts.length !== 3) return null;
-  const [p4, p6, p14] = parts.map(Number);
-  if ([p4, p6, p14].some(n => Number.isNaN(n))) return null;
-  return { p4, p6, p14 };
+  const nums = parts.map(s => parseInt(String(s).trim(), 10));
+  if (nums.some(Number.isNaN)) return null;
+  return { p4: nums[0], p6: nums[1], p14: nums[2] };
+}
+
+// Cumulative particle counts must not increase with particle size
+// (>4 ≥ >6 ≥ >14 ≥ >21 ≥ >38 ≥ >70). If a coarser channel reports MORE
+// particles than a finer one, the data is physically impossible → erroneous
+// (same spirit as a non-monotonic ISO code). Only compares channels present.
+export function particleCountsInverted(sample) {
+  const seq = [
+    sample.particles4um, sample.particles6um, sample.particles14um,
+    sample.particles21um, sample.particles38um, sample.particles70um,
+  ].filter(v => v != null);
+  for (let i = 1; i < seq.length; i++) if (seq[i] > seq[i - 1]) return true;
+  return false;
+}
+
+// ISO status for a whole sample: physically-impossible particle counts are
+// flagged DATO ERRONEO; otherwise the ISO code is classified against the profile.
+export function classifySampleISO(sample, profile) {
+  if (particleCountsInverted(sample)) return 'error';
+  return classifyISO(sample.isoCode, profile);
 }
 
 // Worst-component classification: a measured ISO is CRITICAL if any component
