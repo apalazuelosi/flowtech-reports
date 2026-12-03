@@ -3,15 +3,31 @@
 // active company profile, plus an auto-generated recommendation that stays in
 // sync when the analyst overrides a status in edit mode.
 
-import { LEVELS, classifySampleISO, classifyWater, parseISO, fmtISO, isoLimits } from './classify.js';
+import { LEVELS, classifySampleISO, classifyWater, parseISO, fmtISO, isoLimits, isoCodeFromCounts } from './classify.js';
 import { buildRecommendation } from './recommendation.js';
 
 const LEVEL_ORDER = ['normal', 'warning', 'critical', 'error'];
+// Fields edited as numbers (particle counts + water), coerced on harvest.
+const NUMERIC_FIELDS = new Set([
+  'particles4um', 'particles6um', 'particles14um', 'particles21um',
+  'particles38um', 'particles70um', 'waterKFppm',
+]);
 
 function safeVal(v) {
   return (v == null || v === '' ? '—' : v).toString()
     .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
     .replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// Escape a value for use inside an HTML attribute (no '—' placeholder).
+function attr(v) {
+  return (v == null ? '' : String(v)).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+
+// Parse a user-typed numeric value → number or null.
+function toNum(v) {
+  const t = String(v == null ? '' : v).replace(/[^0-9.\-]/g, '');
+  return t === '' ? null : (Number.isFinite(+t) ? +t : null);
 }
 
 function badgeOptions(selected) {
@@ -46,9 +62,9 @@ export function renderReport(samples, container, ctx) {
     const waterLevel = d._waterLevel || classifyWater(d.waterKFppm, profile);
 
     const particles = [
-      { label: '>4 µm  (p/ml)', val: d.particles4um }, { label: '>6 µm  (p/ml)', val: d.particles6um },
-      { label: '>14 µm (p/ml)', val: d.particles14um }, { label: '>21 µm (p/ml)', val: d.particles21um },
-      { label: '>38 µm (p/ml)', val: d.particles38um }, { label: '>70 µm (p/ml)', val: d.particles70um },
+      { label: '>4 µm  (p/ml)', val: d.particles4um, key: 'particles4um' }, { label: '>6 µm  (p/ml)', val: d.particles6um, key: 'particles6um' },
+      { label: '>14 µm (p/ml)', val: d.particles14um, key: 'particles14um' }, { label: '>21 µm (p/ml)', val: d.particles21um, key: 'particles21um' },
+      { label: '>38 µm (p/ml)', val: d.particles38um, key: 'particles38um' }, { label: '>70 µm (p/ml)', val: d.particles70um, key: 'particles70um' },
     ];
     const maxVal = Math.max(...particles.map(p => p.val || 0)) || 1;
     const barsHTML = particles.map(p => {
@@ -57,6 +73,7 @@ export function renderReport(samples, container, ctx) {
         <span class="pb-label">${p.label}</span>
         <div class="pb-track"><div class="pb-fill" style="width:${pct}%"></div></div>
         <span class="pb-val">${p.val != null ? p.val.toLocaleString('es-MX') : 'N/R'}</span>
+        <input class="pb-input" type="text" inputmode="numeric" data-field="${p.key}" value="${p.val != null ? p.val : ''}"/>
       </div>`;
     }).join('');
 
@@ -112,12 +129,14 @@ export function renderReport(samples, container, ctx) {
           <div class="kpi-card">
             <div class="kpi-label">Codigo de Limpieza ISO</div>
             <div class="kpi-value iso-kpi">${safeVal(d.isoCode)}</div>
+            <input class="kpi-edit iso-kpi-input" type="text" data-field="isoCode" value="${attr(d.isoCode)}"/>
             <div class="kpi-unit">ISO 4406:1999</div>
             <div class="kpi-target">${isoTarget}</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-label">Contenido de Agua (KF)</div>
             <div class="kpi-value water-kpi">${d.waterKFppm != null ? d.waterKFppm.toLocaleString('es-MX') : 'N/R'}</div>
+            <input class="kpi-edit water-kpi-input" type="text" inputmode="numeric" data-field="waterKFppm" value="${d.waterKFppm != null ? d.waterKFppm : ''}"/>
             <div class="kpi-unit">PPM</div>
             <div class="kpi-target">${waterTarget}</div>
           </div>
@@ -142,12 +161,12 @@ export function renderReport(samples, container, ctx) {
       </div>`;
 
     container.appendChild(paper);
-    wirePaper(paper, d);
+    wirePaper(paper, d, profile);
   });
 }
 
 // Wire up live status overrides + recommendation regeneration for one paper.
-function wirePaper(paper, sample) {
+function wirePaper(paper, sample, profile) {
   const groups = {};
   paper.querySelectorAll('.status-group[data-kind]').forEach(g => {
     groups[g.dataset.kind] = {
@@ -208,6 +227,59 @@ function wirePaper(paper, sample) {
 
   apply();
 
+  // ---- Live data editing (edit mode): particle counts, ISO code, water ----
+  // Editing the counts recomputes the bars, re-derives the ISO code from the
+  // >4/>6/>14 µm channels, and re-runs classification (so DATO ERRONEO clears
+  // when counts become valid). The ISO code can also be overridden by hand;
+  // whichever was edited last wins. Water edits re-run the water status.
+  const countFields = ['particles4um', 'particles6um', 'particles14um', 'particles21um', 'particles38um', 'particles70um'];
+  const fillEls = [...paper.querySelectorAll('.pb-fill')];
+  const isoInput = paper.querySelector('.iso-kpi-input');
+  const waterInput = paper.querySelector('.water-kpi-input');
+
+  function recomputeBars() {
+    const vals = countFields.map(k => sample[k]);
+    const max = Math.max(...vals.map(v => v || 0)) || 1;
+    fillEls.forEach((el, i) => {
+      el.style.width = (vals[i] != null ? Math.max(3, (vals[i] / max) * 100) : 0) + '%';
+    });
+  }
+
+  // Re-derive both status badges from the current sample data, then re-render.
+  function reclassify() {
+    const levels = { iso: classifySampleISO(sample, profile), water: classifyWater(sample.waterKFppm, profile) };
+    for (const kind of ['iso', 'water']) {
+      const g = groups[kind]; if (!g) continue;
+      const lvl = levels[kind];
+      g.level = lvl; g.select.value = lvl;
+      g.badge.className = `status-badge ${LEVELS[lvl].key}`;
+      g.badge.textContent = LEVELS[lvl].label;
+    }
+    apply();
+  }
+
+  paper.querySelectorAll('.pb-input').forEach(inp => {
+    inp.addEventListener('input', () => {
+      sample[inp.dataset.field] = toNum(inp.value);
+      recomputeBars();
+      const code = isoCodeFromCounts(sample.particles4um, sample.particles6um, sample.particles14um);
+      if (code) { sample.isoCode = code; isoKpi.textContent = code; if (isoInput) isoInput.value = code; }
+      reclassify();
+    });
+  });
+
+  if (isoInput) isoInput.addEventListener('input', () => {
+    sample.isoCode = isoInput.value.trim();
+    isoKpi.textContent = sample.isoCode || '—';
+    reclassify();
+  });
+
+  if (waterInput) waterInput.addEventListener('input', () => {
+    sample.waterKFppm = toNum(waterInput.value);
+    waterKpi.textContent = sample.waterKFppm != null ? sample.waterKFppm.toLocaleString('es-MX') : 'N/R';
+    reclassify();
+  });
+
   paper.querySelectorAll('.editable-rec').forEach(ta => {
     setTimeout(() => autoSize(ta), 50);
     ta.addEventListener('input', () => autoSize(ta));
@@ -226,12 +298,16 @@ export function harvestEdits(container, samples) {
   container.querySelectorAll('.report-paper').forEach((paper, i) => {
     const s = samples[i];
     if (!s) return;
-    paper.querySelectorAll('.editable-field[data-field]').forEach(inp => {
+    paper.querySelectorAll('[data-field]').forEach(inp => {
       const key = inp.dataset.field;
       let v = (inp.value || '').trim();
       if (v === '—') v = '';
-      if (key === 'fluidGrade') v = v.replace(/iso\s*/i, '').trim(); // store bare grade
-      s[key] = v;
+      if (NUMERIC_FIELDS.has(key)) {
+        s[key] = toNum(v); // particle counts + water → numbers (or null)
+      } else {
+        if (key === 'fluidGrade') v = v.replace(/iso\s*/i, '').trim(); // store bare grade
+        s[key] = v;
+      }
     });
   });
 }

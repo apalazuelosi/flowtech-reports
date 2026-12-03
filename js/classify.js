@@ -44,6 +44,33 @@ export function classifySampleISO(sample, profile) {
   return classifyISO(sample.isoCode, profile);
 }
 
+// ISO 4406:1999 upper bounds (particles per mL) by range code. A count n gets
+// the smallest code whose upper bound ≥ n ("more than lower, up to and including
+// upper"). Used to derive the cleanliness code when the analyst edits the counts.
+const ISO4406_UPPER = [
+  [0.01, 0], [0.02, 1], [0.04, 2], [0.08, 3], [0.16, 4], [0.32, 5], [0.64, 6],
+  [1.3, 7], [2.5, 8], [5, 9], [10, 10], [20, 11], [40, 12], [80, 13], [160, 14],
+  [320, 15], [640, 16], [1300, 17], [2500, 18], [5000, 19], [10000, 20],
+  [20000, 21], [40000, 22], [80000, 23], [160000, 24], [320000, 25],
+  [640000, 26], [1300000, 27], [2500000, 28],
+];
+
+export function isoDigit(n) {
+  if (n == null || Number.isNaN(n)) return null;
+  if (n <= 0) return 0;
+  for (const [ub, code] of ISO4406_UPPER) if (n <= ub) return code;
+  let ub = 2500000, code = 28;          // above the table: keep doubling
+  while (n > ub) { ub *= 2; code++; }
+  return code;
+}
+
+// Build an ISO 4406 code "p4/p6/p14" from the >4/>6/>14 µm counts (per mL), or
+// null if any of the three is missing.
+export function isoCodeFromCounts(p4, p6, p14) {
+  const a = isoDigit(p4), b = isoDigit(p6), c = isoDigit(p14);
+  return (a == null || b == null || c == null) ? null : `${a}/${b}/${c}`;
+}
+
 // Worst-component classification: a measured ISO is CRITICAL if any component
 // meets/exceeds the profile's critical code, WARNING if any meets/exceeds the
 // warn code, else NORMAL.
