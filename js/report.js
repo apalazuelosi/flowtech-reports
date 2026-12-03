@@ -260,7 +260,12 @@ function wirePaper(paper, sample, profile) {
 
   paper.querySelectorAll('.pb-input').forEach(inp => {
     inp.addEventListener('input', () => {
-      sample[inp.dataset.field] = toNum(inp.value);
+      const v = toNum(inp.value);
+      sample[inp.dataset.field] = v;
+      // Keep the read-mode value (shown once edit mode is off) in sync, else it
+      // looks like the edit "reset" when the input hides and the span returns.
+      const span = inp.closest('.particle-bar-row').querySelector('.pb-val');
+      if (span) span.textContent = v != null ? v.toLocaleString('es-MX') : 'N/R';
       recomputeBars();
       const code = isoCodeFromCounts(sample.particles4um, sample.particles6um, sample.particles14um);
       if (code) { sample.isoCode = code; isoKpi.textContent = code; if (isoInput) isoInput.value = code; }
